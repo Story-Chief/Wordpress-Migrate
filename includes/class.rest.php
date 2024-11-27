@@ -213,11 +213,11 @@ class Rest extends WP_REST_Controller
             $excerpt = !empty($post->post_excerpt) ? $post->post_excerpt : null;
 
             $post_body = [
-                'title' => get_the_title(),
+                'title' => get_the_title($post->ID),
                 'content' => $post_content,
                 'slug' => $post->post_name,
                 'custom_fields' => [],
-                'seo_title' => get_the_title(),
+                'seo_title' => get_the_title($post->ID),
                 'seo_description' => $excerpt,
                 'categories' => $post_categories,
                 'tags' => $post_tags,
