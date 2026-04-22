@@ -1,6 +1,8 @@
 <?php
 if (defined('WP_UNINSTALL_PLUGIN')) {
     delete_option('storychief_migrate_completed');
+    delete_option('storychief_migrate_post_types');
+    delete_option('storychief_migrate_custom_field_key');
 
     global $wpdb;
 

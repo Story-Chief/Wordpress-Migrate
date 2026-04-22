@@ -21,23 +21,19 @@ This plugin:
 
 1. Register on [StoryChief](https://app.storychief.io/register)
 2. Add a WordPress channel
-3. Install and activate the [main plugin](https://wordpress.org/plugins/story-chief/) first
-4. Configure the plugin by saving your encryption key
-5. Publish from StoryChief to your WordPress website
-6. Install the migrate plugin
-7. Create an API-key and use it on the StoryChief Migrate settings page
+3. Install and activate the migrate plugin
+4. Create an API-key and use it on the StoryChief Migrate settings page
 
 === Requirements ===
 
 * This plugin requires a [StoryChief](https://storychief.io) account.
 	* Not a StoryChief user yet? [Sign up for free!](https://app.storychief.io/register)
 * PHP version 5.4 or higher
-* This plugin requires the [main StoryChief plugin](https://wordpress.org/plugins/story-chief/) as a dependency
 
 === Warning ===
 
 * StoryChief doesn't support tables and columns, these tags won't be imported properly
-* This plugin doesn't handle multi-lang or custom fields, instead you can use the mentioned hooks
+* Review multilingual and custom field settings before running the migration
 
 === Actions and filters ===
 
@@ -45,8 +41,8 @@ Developers: This plugin has numerous [actions and filters](https://codex.wordpre
 
 ==== Filter: storychief_migrate_alter_body ====
 
-This plugin doesn't handle multi-lang or custom fields, instead you can use the following hook to
-extends the what is being send back to storychief.
+This plugin includes basic multilingual and custom field support. You can use the following hook to
+extend what is being sent back to StoryChief.
 
 * [Custom Fields](https://help.storychief.io/en/articles/5376131-custom-fields) in StoryChief
 * [Manage multi-language content](https://help.storychief.io/en/articles/913139-manage-multi-language-content) in StoryChief
