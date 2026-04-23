@@ -10,15 +10,27 @@ use WP_Term;
 use WP_User;
 use WP_User_Query;
 
-use function Storychief\Settings\get_sc_option;
-use function Storychief\Settings\update_sc_option;
-use function Storychief\Webhook\storychief_debug_mode;
-
 class Rest extends WP_REST_Controller
 {
+    public static function reset(WP_REST_Request $request)
+    {
+        Admin::debug_mode();
+        Admin::reset_migration_status();
+
+        return [
+            'data' => [
+                'total_posts' => Admin::get_total_posts(),
+                'total_completed' => Admin::get_total_completed(),
+                'total_failed' => Admin::total_errors(),
+                'total_percentage' => Admin::get_total_percentage(),
+                'completed' => false,
+            ],
+        ];
+    }
+
     public static function connection_check(WP_REST_Request $request)
     {
-        storychief_debug_mode();
+        Admin::debug_mode();
 
         $params = $request->get_json_params();
 
@@ -37,7 +49,7 @@ class Rest extends WP_REST_Controller
      */
     public static function destinations(WP_REST_Request $request)
     {
-        storychief_debug_mode();
+        Admin::debug_mode();
 
         $params = $request->get_json_params();
         $api_key = isset($params['api_key']) ? $params['api_key'] : null;
@@ -72,9 +84,15 @@ class Rest extends WP_REST_Controller
 
         $data = array_map(
             function (array $destination) {
+                $url = isset($destination['url']) ? $destination['url'] : null;
+                $url = $url ?: (isset($destination['website_url']) ? $destination['website_url'] : null);
+                $url = $url ?: (isset($destination['site_url']) ? $destination['site_url'] : null);
+                $url = $url ?: (isset($destination['domain']) ? $destination['domain'] : null);
+
                 return [
                     'id' => $destination['id'],
                     'name' => $destination['name'],
+                    'url' => $url,
                 ];
             },
             $data
@@ -91,11 +109,17 @@ class Rest extends WP_REST_Controller
      */
     public static function run(WP_REST_Request $request)
     {
-        storychief_debug_mode();
+        Admin::debug_mode();
 
         $params = $request->get_json_params();
         $api_key = isset($params['api_key']) ? $params['api_key'] : null;
         $destination_id = isset($params['destination_id']) ? $params['destination_id'] : null;
+        $post_types = Admin::sanitize_post_types(isset($params['post_types']) ? $params['post_types'] : []);
+        $custom_field_key = Admin::sanitize_custom_field_key(isset($params['custom_field_key']) ? $params['custom_field_key'] : '');
+        $language_mode = isset($params['language_mode']) ? sanitize_key($params['language_mode']) : 'detect';
+        $language = isset($params['language']) ? sanitize_key($params['language']) : '';
+        $retry_failed_only = !empty($params['retry_failed_only']);
+        $reset_all = !empty($params['reset_all']);
 
         if (!Admin::connection_check($api_key)) {
             return new WP_Error(
@@ -111,6 +135,20 @@ class Rest extends WP_REST_Controller
                 "Sorry, that channel does not exist.",
                 ['status' => 403]
             );
+        }
+
+        if (empty($post_types)) {
+            return new WP_Error(
+                'invalid_post_types',
+                "Sorry, please select at least one post type.",
+                ['status' => 400]
+            );
+        }
+
+        Admin::persist_migration_settings($post_types, $custom_field_key);
+
+        if ($reset_all && !$retry_failed_only) {
+            Admin::reset_migration_state($post_types);
         }
 
         // Mapping of keys between WordPress and StoryChief
@@ -129,22 +167,29 @@ class Rest extends WP_REST_Controller
             $authors = [];
         }
 
-        $the_query = new WP_Query(apply_filters('storychief_migrate_wp_query', 
+        $the_query = Admin::get_query(
             [
                 'post_status' => ['publish', 'draft', 'pending', 'future', 'private'],
-                'post_type' => get_sc_option('post_type'),
-                'posts_per_page' => 10,
+                'post_type' => $post_types,
+                'posts_per_page' => $retry_failed_only ? -1 : 10,
                 'orderby' => 'ID',
                 'order' => 'ASC',
-                'meta_query' => [
-                    [
-                        'key' => 'storychief_migrate_complete',
-                        'compare' => 'NOT EXISTS',
+                'meta_query' => $retry_failed_only
+                    ? [
+                        [
+                            'key' => 'storychief_migrate_error',
+                            'compare' => 'EXISTS',
+                        ]
                     ]
-                ]
+                    : [
+                        [
+                            'key' => 'storychief_migrate_complete',
+                            'compare' => 'NOT EXISTS',
+                        ]
+                    ]
             ],
-            'run',
-        ));
+            'run'
+        );
 
         while ($the_query->have_posts()) {
             $the_query->the_post();
@@ -152,6 +197,16 @@ class Rest extends WP_REST_Controller
             $post = get_post(get_the_ID());
 
             if (get_post_meta($post->ID, 'storychief_migrate_complete', true) == true) {
+                if (!$retry_failed_only) {
+                    continue;
+                }
+            }
+
+            if ($retry_failed_only) {
+                delete_post_meta($post->ID, 'storychief_migrate_error');
+            }
+
+            if (get_post_meta($post->ID, 'storychief_migrate_complete', true) == true && !$retry_failed_only) {
                 continue;
             }
 
@@ -211,6 +266,7 @@ class Rest extends WP_REST_Controller
             // Read more: https://developers.storychief.io/
 
             $excerpt = !empty($post->post_excerpt) ? $post->post_excerpt : null;
+            $post_language = self::get_post_language($post, $language_mode, $language);
 
             $post_body = [
                 'title' => get_the_title($post->ID),
@@ -222,7 +278,12 @@ class Rest extends WP_REST_Controller
                 'categories' => $post_categories,
                 'tags' => $post_tags,
                 'author_id' => $post_author_id,
+                'language' => $post_language,
             ];
+
+            if (!empty($custom_field_key)) {
+                $post_body['custom_fields'][$custom_field_key] = $post->post_type;
+            }
 
             if (has_post_thumbnail()) {
                 $image = wp_get_attachment_image_src(get_post_thumbnail_id($post->ID), 'large');
@@ -258,7 +319,6 @@ class Rest extends WP_REST_Controller
                     'body' => json_encode($body),
                 ]
             );
-            update_post_meta($post->ID, 'storychief_migrate_complete', 1);
 
             if ($response instanceof WP_Error) {
                 /** @var WP_Error $response */
@@ -272,6 +332,7 @@ class Rest extends WP_REST_Controller
                         'errors' => $response->errors,
                     ]
                 );
+                update_post_meta($post->ID, 'storychief_migrate_complete', 1);
                 continue;
             }
 
@@ -290,6 +351,7 @@ class Rest extends WP_REST_Controller
                             'errors' => isset($data['errors']) ? $data['errors'] : [],
                         ]
                     );
+                    update_post_meta($post->ID, 'storychief_migrate_complete', 1);
                     continue;
                 }
 
@@ -304,9 +366,13 @@ class Rest extends WP_REST_Controller
                             'errors' => [],
                         ]
                     );
+                    update_post_meta($post->ID, 'storychief_migrate_complete', 1);
                     continue;
                 }
             }
+
+            delete_post_meta($post->ID, 'storychief_migrate_error');
+            update_post_meta($post->ID, 'storychief_migrate_complete', 1);
 
             // Set the story in SC as published
             wp_remote_post(
@@ -336,20 +402,86 @@ class Rest extends WP_REST_Controller
 
         $total_posts = Admin::get_total_posts();
         $total_completed = Admin::get_total_completed();
+        $total_failed = Admin::total_errors();
         $total_percentage = Admin::get_total_percentage();
 
-        // Mark inside the migration as complete (when 100%), and ignore newer posts
-        update_sc_option('migrate_completed', $total_completed >= $total_posts);
+        $completed = $retry_failed_only ? true : $total_completed >= $total_posts;
 
         return [
             'data' => [
                 'total_posts' => $total_posts,
                 'total_completed' => $total_completed,
                 'total_percentage' => $total_percentage,
-                'total_failed' => Admin::total_errors(),
-                'completed' => $total_completed >= $total_posts,
+                'total_failed' => $total_failed,
+                'completed' => $completed,
+                'recent_errors' => self::get_recent_errors_payload(),
+                'retry_failed_only' => $retry_failed_only,
+                'reset_all' => false,
             ],
         ];
+    }
+
+    protected static function get_recent_errors_payload($limit = 5)
+    {
+        $errors = Admin::get_recent_errors($limit);
+        $payload = [];
+
+        while ($errors->have_posts()) {
+            $errors->the_post();
+
+            $post_id = get_the_ID();
+            $post_error = get_post_meta($post_id, 'storychief_migrate_error', true);
+
+            $payload[] = [
+                'id' => $post_id,
+                'title' => get_the_title($post_id),
+                'edit_url' => get_edit_post_link($post_id, ''),
+                'code' => isset($post_error['code']) ? $post_error['code'] : '',
+                'type' => isset($post_error['type']) ? $post_error['type'] : '',
+                'message' => isset($post_error['message']) ? $post_error['message'] : '',
+            ];
+        }
+
+        wp_reset_postdata();
+
+        return $payload;
+    }
+
+    protected static function get_post_language($post, $language_mode = 'detect', $language = '')
+    {
+        if ($language_mode === 'manual' && !empty($language)) {
+            return $language;
+        }
+
+        if ($language_mode === 'default') {
+            return self::locale_to_language_code(get_locale());
+        }
+
+        if (function_exists('pll_get_post_language')) {
+            $language_code = pll_get_post_language($post->ID, 'slug');
+
+            if (!empty($language_code)) {
+                return $language_code;
+            }
+        }
+
+        if (has_filter('wpml_post_language_details')) {
+            $language_details = apply_filters('wpml_post_language_details', null, $post->ID);
+
+            if (is_array($language_details) && !empty($language_details['language_code'])) {
+                return $language_details['language_code'];
+            }
+        }
+
+        return self::locale_to_language_code(get_locale());
+    }
+
+    protected static function locale_to_language_code($locale)
+    {
+        $locale = is_string($locale) ? $locale : '';
+        $parts = preg_split('/[_-]/', $locale);
+
+        return !empty($parts[0]) ? strtolower($parts[0]) : 'en';
     }
 
     protected static function get_authors($api_key)
