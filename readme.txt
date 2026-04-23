@@ -28,7 +28,7 @@ This plugin:
 
 * This plugin requires a [StoryChief](https://storychief.io) account.
 	* Not a StoryChief user yet? [Sign up for free!](https://app.storychief.io/register)
-* PHP version 5.4 or higher
+* PHP version 7.4 or higher
 
 === Warning ===
 
